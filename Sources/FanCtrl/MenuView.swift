@@ -5,6 +5,9 @@ struct MenuView: View {
     @ObservedObject var model: AppModel
     @State private var showAllSensors = false
     @State private var expandedCategories: Set<String> = []
+    @State private var showSettings = false
+    /// 分类概览统计方式（持久化）
+    @AppStorage("sensorSummaryStat") private var summaryStat: SummaryStat = .max
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -133,10 +136,27 @@ struct MenuView: View {
 
     // MARK: - 全部温度传感器
 
+    /// 分类概览统计方式。
+    enum SummaryStat: String, CaseIterable {
+        case max = "最高"
+        case avg = "平均"
+        case min = "最低"
+    }
+
     private struct SensorGroup: Identifiable {
         let title: String
         let items: [TempSnapshot]
         var id: String { title }
+    }
+
+    /// 计算一组传感器的指定统计值。
+    private func statValue(_ items: [TempSnapshot]) -> Double {
+        let vals = items.map(\.celsius)
+        switch summaryStat {
+        case .max: return vals.max() ?? 0
+        case .avg: return vals.isEmpty ? 0 : vals.reduce(0, +) / Double(vals.count)
+        case .min: return vals.min() ?? 0
+        }
     }
 
     private static func sensorGroups(_ temps: [TempSnapshot]) -> [SensorGroup] {
@@ -178,55 +198,70 @@ struct MenuView: View {
         if let s = model.status {
             DisclosureGroup(isExpanded: $showAllSensors) {
                 if let temps = s.temps {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            // 每个分类一个可折叠组，默认收起，只显示概览（最高温度 + 数量）
-                            ForEach(Self.sensorGroups(temps)) { group in
-                                DisclosureGroup(isExpanded: Binding(
-                                    get: { expandedCategories.contains(group.title) },
-                                    set: { expanded in
-                                        if expanded {
-                                            expandedCategories.insert(group.title)
-                                        } else {
-                                            expandedCategories.remove(group.title)
+                    VStack(spacing: 4) {
+                        // 概览统计方式：最高 / 平均 / 最低（持久化）
+                        HStack {
+                            Text("分类概览").font(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("统计方式", selection: $summaryStat) {
+                                ForEach(SummaryStat.allCases, id: \.self) { stat in
+                                    Text(stat.rawValue).tag(stat)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .controlSize(.mini)
+                            .font(.caption2)
+                            .frame(width: 110)
+                        }
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                // 每个分类一个可折叠组，默认收起，只显示概览（统计温度 + 数量）
+                                ForEach(Self.sensorGroups(temps)) { group in
+                                    DisclosureGroup(isExpanded: Binding(
+                                        get: { expandedCategories.contains(group.title) },
+                                        set: { expanded in
+                                            if expanded {
+                                                expandedCategories.insert(group.title)
+                                            } else {
+                                                expandedCategories.remove(group.title)
+                                            }
                                         }
-                                    }
-                                )) {
-                                    ForEach(group.items, id: \.key) { t in
+                                    )) {
+                                        ForEach(group.items, id: \.key) { t in
+                                            HStack {
+                                                Text(SensorCatalog.info(for: t.key).name)
+                                                    .font(.caption)
+                                                    .lineLimit(1)
+                                                Text(t.key)
+                                                    .font(.caption2.monospaced())
+                                                    .foregroundStyle(.tertiary)
+                                                Spacer(minLength: 4)
+                                                Text(String(format: "%.1f°C", t.celsius))
+                                                    .font(.caption.monospacedDigit())
+                                                    .foregroundStyle(Self.tempColor(t.celsius))
+                                            }
+                                            .padding(.leading, 4)
+                                        }
+                                    } label: {
                                         HStack {
-                                            Text(SensorCatalog.info(for: t.key).name)
-                                                .font(.caption)
-                                                .lineLimit(1)
-                                            Text(t.key)
+                                            Text(group.title)
+                                                .font(.caption).bold()
+                                            Spacer()
+                                            let v = statValue(group.items)
+                                            Text("\(summaryStat.rawValue) \(String(format: "%.1f", v))°C")
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(Self.tempColor(v))
+                                            Text("\(group.items.count)")
                                                 .font(.caption2.monospaced())
                                                 .foregroundStyle(.tertiary)
-                                            Spacer(minLength: 4)
-                                            Text(String(format: "%.1f°C", t.celsius))
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(Self.tempColor(t.celsius))
                                         }
-                                        .padding(.leading, 4)
-                                    }
-                                } label: {
-                                    HStack {
-                                        Text(group.title)
-                                            .font(.caption).bold()
-                                        Spacer()
-                                        if let hottest = group.items.first {
-                                            Text("最高 \(String(format: "%.1f", hottest.celsius))°C")
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(Self.tempColor(hottest.celsius))
-                                        }
-                                        Text("\(group.items.count)")
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.tertiary)
                                     }
                                 }
                             }
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
+                        .frame(height: 240)
                     }
-                    .frame(height: 260)
                 } else {
                     Text("暂无数据（daemon 版本过旧，请点下方「更新 daemon」）")
                         .font(.caption).foregroundStyle(.secondary)
@@ -308,29 +343,37 @@ struct MenuView: View {
                     .foregroundStyle(.orange)
                     .lineLimit(3)
             }
-            Toggle("开机自启", isOn: Binding(
-                get: { model.launchAtLogin },
-                set: { _ in model.toggleLaunchAtLogin() }
-            ))
-            .toggleStyle(.switch)
-            .font(.caption)
-            HStack {
-                if let s = model.status {
-                    Text("v\(s.version) · daemon 运行 \(Int(s.daemonUptime / 60)) 分钟")
+            if let s = model.status {
+                // 运行时长一行，版本号与按钮同行
+                Text("daemon 运行 \(Int(s.daemonUptime / 60)) 分钟")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                HStack {
+                    Text("版本 v\(s.version)")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
-                }
-                Spacer()
-                if model.status != nil {
-                    Button("更新 daemon") { model.installDaemon() }
+                    Spacer()
+                    Button("设置…") { showSettings = true }
                         .font(.caption2)
-                        .disabled(model.isInstalling)
+                    Button("退出") {
+                        model.stopPolling()
+                        NSApplication.shared.terminate(nil)
+                    }
                 }
-                Button("退出") {
-                    model.stopPolling()
-                    NSApplication.shared.terminate(nil)
+            } else {
+                HStack {
+                    Spacer()
+                    Button("设置…") { showSettings = true }
+                        .font(.caption2)
+                    Button("退出") {
+                        model.stopPolling()
+                        NSApplication.shared.terminate(nil)
+                    }
                 }
             }
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(model: model)
         }
     }
 }

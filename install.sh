@@ -56,7 +56,7 @@ cat > "$BUILD_DIR/$APP_NAME.app/Contents/Info.plist" <<PLIST_EOF
     <key>CFBundleName</key><string>FanCtrl</string>
     <key>CFBundleDisplayName</key><string>风扇控制器</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIconName</key><string>AppIcon</string>

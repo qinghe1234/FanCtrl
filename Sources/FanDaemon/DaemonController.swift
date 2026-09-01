@@ -3,7 +3,7 @@ import Darwin
 import SMCCore
 import FanProtocol
 
-public let kFanCtrlVersion = "0.1.0"
+public let kFanCtrlVersion = "0.2.0"
 
 /// daemon 控制器：1s 控制循环 + 热护栏 + SMC 写入 + socket 服务 + 配置持久化。
 public final class DaemonController {

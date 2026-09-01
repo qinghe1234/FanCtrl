@@ -1,7 +1,12 @@
 import Foundation
 import Combine
+import CryptoKit
 import SMCCore
 import FanProtocol
+
+/// App 版本（与 Info.plist 保持一致）。
+let kFanCtrlAppVersion: String =
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
 
 /// 菜单栏 App 的状态模型：后台轮询 daemon，界面绑定。
 @MainActor
@@ -163,7 +168,14 @@ final class AppModel: ObservableObject {
                     self.isInstalling = false
                     completion?(err)
                 } else {
-                    self.installMessage = "安装完成，正在连接…"
+                    // 校验安装结果：已安装的 daemon 与 App 内嵌副本必须一致（防止装成旧版）
+                    let installedHash = Self.sha256(of: URL(fileURLWithPath: daemonBin))
+                    let embeddedHash = Self.sha256(of: URL(fileURLWithPath: daemonPath))
+                    if let embeddedHash, let installedHash, embeddedHash != installedHash {
+                        self.installMessage = "⚠️ 更新完成但校验不一致（可能被旧版覆盖），请重启 App 后重试"
+                    } else {
+                        self.installMessage = "✅ daemon 已更新（v\(kFanCtrlAppVersion)）"
+                    }
                     self.isInstalling = false
                     // 等 daemon 起来后由轮询接管状态
                     self.poll()
@@ -191,6 +203,13 @@ final class AppModel: ObservableObject {
         if p.terminationStatus == 0 { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "安装未完成（密码取消？）"
+    }
+
+    /// 计算文件 SHA-256（用于更新后校验 daemon 版本一致性）。
+    private static func sha256(of url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - 用户操作
