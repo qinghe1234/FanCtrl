@@ -3,6 +3,8 @@ import FanProtocol
 
 struct MenuView: View {
     @ObservedObject var model: AppModel
+    @State private var showAllSensors = false
+    @State private var expandedCategories: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -10,6 +12,7 @@ struct MenuView: View {
             Divider()
             statusSection
             Divider()
+            sensorsSection
             modeSection
             if model.status?.policy.mode == .manual {
                 manualSlider
@@ -128,6 +131,118 @@ struct MenuView: View {
         return .primary
     }
 
+    // MARK: - 全部温度传感器
+
+    private struct SensorGroup: Identifiable {
+        let title: String
+        let items: [TempSnapshot]
+        var id: String { title }
+    }
+
+    private static func sensorGroups(_ temps: [TempSnapshot]) -> [SensorGroup] {
+        // 防御性去重：同一 key 出现多次时取平均值合并
+        var sum: [String: Double] = [:]
+        var count: [String: Int] = [:]
+        for t in temps {
+            sum[t.key, default: 0] += t.celsius
+            count[t.key, default: 0] += 1
+        }
+        let merged = sum.map { TempSnapshot(key: $0.key, celsius: $0.value / Double(count[$0.key] ?? 1)) }
+
+        var map: [String: [TempSnapshot]] = [:]
+        for t in merged {
+            let cat = SensorCatalog.info(for: t.key).category
+            map[cat, default: []].append(t)
+        }
+        // 按固定顺序排序分组，组内按温度降序
+        let ordered = SensorCatalog.categoryOrder
+        return map
+            .map { (cat: $0.key, items: $0.value.sorted { $0.celsius > $1.celsius }) }
+            .sorted { a, b in
+                let ia = ordered.firstIndex(of: a.cat) ?? Int.max
+                let ib = ordered.firstIndex(of: b.cat) ?? Int.max
+                return ia < ib
+            }
+            .map { SensorGroup(title: $0.cat, items: $0.items) }
+    }
+
+    private static func tempColor(_ v: Double) -> Color {
+        if v >= 85 { return .red }
+        if v >= 70 { return .orange }
+        if v >= 45 { return .primary }
+        return .green
+    }
+
+    @ViewBuilder
+    private var sensorsSection: some View {
+        if let s = model.status {
+            DisclosureGroup(isExpanded: $showAllSensors) {
+                if let temps = s.temps {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            // 每个分类一个可折叠组，默认收起，只显示概览（最高温度 + 数量）
+                            ForEach(Self.sensorGroups(temps)) { group in
+                                DisclosureGroup(isExpanded: Binding(
+                                    get: { expandedCategories.contains(group.title) },
+                                    set: { expanded in
+                                        if expanded {
+                                            expandedCategories.insert(group.title)
+                                        } else {
+                                            expandedCategories.remove(group.title)
+                                        }
+                                    }
+                                )) {
+                                    ForEach(group.items, id: \.key) { t in
+                                        HStack {
+                                            Text(SensorCatalog.info(for: t.key).name)
+                                                .font(.caption)
+                                                .lineLimit(1)
+                                            Text(t.key)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.tertiary)
+                                            Spacer(minLength: 4)
+                                            Text(String(format: "%.1f°C", t.celsius))
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(Self.tempColor(t.celsius))
+                                        }
+                                        .padding(.leading, 4)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(group.title)
+                                            .font(.caption).bold()
+                                        Spacer()
+                                        if let hottest = group.items.first {
+                                            Text("最高 \(String(format: "%.1f", hottest.celsius))°C")
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(Self.tempColor(hottest.celsius))
+                                        }
+                                        Text("\(group.items.count)")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(height: 260)
+                } else {
+                    Text("暂无数据（daemon 版本过旧，请点下方「更新 daemon」）")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } label: {
+                HStack {
+                    Text("全部温度传感器")
+                    Spacer()
+                    Text("\(s.temps?.count ?? 0) 个")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+        }
+    }
+
     // MARK: - 模式区
 
     private var modeSection: some View {
@@ -206,6 +321,11 @@ struct MenuView: View {
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
+                if model.status != nil {
+                    Button("更新 daemon") { model.installDaemon() }
+                        .font(.caption2)
+                        .disabled(model.isInstalling)
+                }
                 Button("退出") {
                     model.stopPolling()
                     NSApplication.shared.terminate(nil)

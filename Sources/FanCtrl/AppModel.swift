@@ -133,6 +133,7 @@ final class AppModel: ObservableObject {
         mkdir -p '\(binDir)' /etc/fanctrl /var/run/fanctrl
         cp '\(daemonPath)' '\(daemonBin)'
         chmod 755 '\(daemonBin)'
+        codesign --force --sign - '\(daemonBin)' >/dev/null 2>&1 || true
         printf '%s' '{"allowedUIDs":[\(uid)],"policy":{"mode":"auto","manualTarget":2500,"tempCeiling":100,"guardCoolDelta":5}}' > '\(configPath)'
         cat > '\(plistPath)' <<PLISTEOF
         <?xml version="1.0" encoding="UTF-8"?>

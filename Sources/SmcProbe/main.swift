@@ -78,19 +78,20 @@ do {
 
     let temps = reader.readTemps()
     let sorted = temps.sorted { $0.value > $1.value }
-    for (k, v) in sorted.prefix(15) {
-        let key = k.padding(toLength: 6, withPad: " ", startingAt: 0)
-        print("\(key) \(String(format: "%.1f", v))°C")
-    }
-    if let h = temps.values.max() {
-        print(String(format: "\n最高温度: %.1f°C", h))
-    }
-
+    // 避免 TOP15 与全量列表重复：--all 时直接打印全量
     if showAll {
-        print("\n== 全部温度传感器 ==")
+        print("\n== 全部温度传感器（\(sorted.count) 个）==")
         for (k, v) in sorted {
             let key = k.padding(toLength: 6, withPad: " ", startingAt: 0)
             print("\(key) \(String(format: "%.1f", v))°C")
+        }
+    } else {
+        for (k, v) in sorted.prefix(15) {
+            let key = k.padding(toLength: 6, withPad: " ", startingAt: 0)
+            print("\(key) \(String(format: "%.1f", v))°C")
+        }
+        if let h = temps.values.max() {
+            print(String(format: "\n最高温度: %.1f°C", h))
         }
     }
 } catch {

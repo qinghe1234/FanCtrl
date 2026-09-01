@@ -43,14 +43,17 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     /// 全部温度中的最高值。
     public var hottest: Double?
     public var fans: [FanSnapshot]
-    /// 热点类温度（Tp*，曲线主输入），已按温度降序。
+    /// 热点类温度（Tp*），已按温度降序。
     public var hotTemps: [TempSnapshot]
+    /// 全部温度传感器（按温度降序）。可选：旧版 daemon 不发送此字段时解码不报错。
+    public var temps: [TempSnapshot]?
     public var policy: FanPolicy
     public var lastError: String?
     public var daemonUptime: TimeInterval
 
     public init(version: String, readOnly: Bool, canWrite: Bool, mode: FanMode, guardTripped: Bool,
                 hottest: Double?, fans: [FanSnapshot], hotTemps: [TempSnapshot],
+                temps: [TempSnapshot]? = nil,
                 policy: FanPolicy, lastError: String?, daemonUptime: TimeInterval) {
         self.version = version
         self.readOnly = readOnly
@@ -60,6 +63,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.hottest = hottest
         self.fans = fans
         self.hotTemps = hotTemps
+        self.temps = temps
         self.policy = policy
         self.lastError = lastError
         self.daemonUptime = daemonUptime

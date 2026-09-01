@@ -139,6 +139,8 @@ public final class DaemonController {
         let sortedHot = temps.filter { $0.key.hasPrefix("Tp") }
             .sorted { $0.value > $1.value }
             .map { TempSnapshot(key: $0.key, celsius: $0.value) }
+        let allTemps = temps.sorted { $0.value > $1.value }
+            .map { TempSnapshot(key: $0.key, celsius: $0.value) }
         latestStatus = DaemonStatus(
             version: kFanCtrlVersion,
             readOnly: readOnly,
@@ -149,6 +151,7 @@ public final class DaemonController {
             fans: fans.map { FanSnapshot(index: $0.index, actual: $0.actual, target: $0.target,
                                          min: $0.min, max: $0.max, modeKey: $0.modeKey) },
             hotTemps: sortedHot,
+            temps: allTemps,
             policy: snapshotPolicy(),
             lastError: lastError,
             daemonUptime: Date().timeIntervalSince(startedAt)

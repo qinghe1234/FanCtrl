@@ -80,6 +80,8 @@ echo "==> 安装 root daemon（需要管理员密码）..."
 sudo mkdir -p "$(dirname "$DAEMON_BIN")" "$CONFIG_DIR" "$SOCKET_DIR"
 sudo cp ".build/release/$DAEMON_NAME" "$DAEMON_BIN"
 sudo chmod 755 "$DAEMON_BIN"
+# 统一 ad-hoc 签名，避免 launchd 因签名校验拒绝启动（系统级 daemon 强制校验）
+sudo codesign --force --sign - "$DAEMON_BIN" >/dev/null 2>&1 || true
 
 # 配置：写入允许连接的用户（当前安装者）。
 # 注意：若用 `sudo ./install.sh` 运行整个脚本，id -u 会是 0（root），
