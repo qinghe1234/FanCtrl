@@ -1,0 +1,19 @@
+# SwiftPM 构建产物
+.build/
+
+# 打包产物
+build/
+*.app
+
+# 编译生成的工具
+dev/make_icon
+dev/AppIcon.iconset/
+
+# 系统文件
+.DS_Store
+
+# Xcode
+*.xcuserstate
+xcuserdata/
+.idea/
+*.iml
