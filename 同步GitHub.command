@@ -31,7 +31,12 @@ fi
 
 git add -A
 git commit -m "$MSG"
-git push origin main
+# 推送：HTTP/1.1 更稳定（本机网络对 HTTP/2 偶发 framing 错误）；失败自动重试一次
+if ! git -c http.version=HTTP/1.1 push origin main; then
+    echo "⚠️ 第一次推送失败，5 秒后重试…"
+    sleep 5
+    git -c http.version=HTTP/1.1 push origin main
+fi
 
 echo ""
 echo "========================================"
