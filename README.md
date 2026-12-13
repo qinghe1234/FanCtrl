@@ -54,7 +54,14 @@
 
 ## 使用（装一次 pkg，之后零授权）
 
-**方式一：安装包（推荐）**
+**方式一：Homebrew（一行安装）**
+```console
+brew install --cask qinghe1234/tap/fanctrl
+```
+安装过程会请求一次管理员密码（pkg 要写 `/Library/LaunchDaemons` 与 `/usr/local`）。
+升级：`brew upgrade --cask fanctrl`；卸载见下文。
+
+**方式二：安装包（推荐）**
 ```console
 ./打包.command        # 双击此文件：编译 + 生成 build/FanCtrl-<版本>.pkg 与 .dmg
 ```
@@ -65,7 +72,7 @@
 
 > 注意：pkg 未签名。从网络收到的会带 quarantine，需右键 → 打开，或 `xattr -dr com.apple.quarantine`。
 
-**方式二：命令行安装（可选）**
+**方式三：命令行安装（可选）**
 ```console
 ./install.sh           # 编译 + 安装 daemon + 打包 App
 python3 scripts/verify-fan-control.py   # 写路径验证（手动 → 满速 → 60% → 自动）
