@@ -50,11 +50,24 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public var policy: FanPolicy
     public var lastError: String?
     public var daemonUptime: TimeInterval
+    /// 整机功耗（W，SMC PSTR）。可选：旧版 daemon / 不支持的机型为 nil。
+    public var systemWatts: Double?
+    /// 充进电池的功率（W，IOKit BatteryPower）。未充电时≈0。
+    public var chargingWatts: Double?
+    /// 适配器输入总功率（W，IOKit SystemPowerIn / SMC PDTR）。用电池时为 nil 或 0。
+    public var adapterWatts: Double?
+    /// 电池放电功率（W，SMC Pb0f）。用电池时为正。
+    public var batteryWatts: Double?
+    /// 系统是否报告正在充电。
+    public var isCharging: Bool?
 
     public init(version: String, readOnly: Bool, canWrite: Bool, mode: FanMode, guardTripped: Bool,
                 hottest: Double?, fans: [FanSnapshot], hotTemps: [TempSnapshot],
                 temps: [TempSnapshot]? = nil,
-                policy: FanPolicy, lastError: String?, daemonUptime: TimeInterval) {
+                policy: FanPolicy, lastError: String?, daemonUptime: TimeInterval,
+                systemWatts: Double? = nil, chargingWatts: Double? = nil,
+                adapterWatts: Double? = nil, batteryWatts: Double? = nil,
+                isCharging: Bool? = nil) {
         self.version = version
         self.readOnly = readOnly
         self.canWrite = canWrite
@@ -67,6 +80,11 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.policy = policy
         self.lastError = lastError
         self.daemonUptime = daemonUptime
+        self.systemWatts = systemWatts
+        self.chargingWatts = chargingWatts
+        self.adapterWatts = adapterWatts
+        self.batteryWatts = batteryWatts
+        self.isCharging = isCharging
     }
 }
 
@@ -76,6 +94,12 @@ public struct ClientMessage: Codable, Equatable, Sendable {
         case ping = "ping"
         case getStatus = "get_status"
         case setPolicy = "set_policy"
+        /// 请求 daemon 用 staging 里的二进制替换自己并重启。
+        /// 由已经以 root 身份运行的 daemon 执行，App 侧不需要任何授权。
+        case installUpdate = "install_update"
+        /// 请求彻底卸载：由 root 的一次性作业删除后台服务、配置与 App 本体。
+        /// 与 install_update 同理——删除系统级文件需要 root，而 daemon 本来就是 root。
+        case uninstall = "uninstall"
     }
 
     public var cmd: Cmd

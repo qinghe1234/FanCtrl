@@ -4,12 +4,29 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# 自动探测工具链与 SDK（不写死版本号；/usr/bin/swiftc 是许可证壳，必须用工具链内的真实二进制）
 TC="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain"
-SDKROOT="/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.5.sdk"
+if [ ! -d "$TC/usr/bin" ]; then
+    TC="$(xcode-select -p 2>/dev/null)/Toolchains/XcodeDefault.xctoolchain"
+fi
+if [ ! -d "$TC/usr/bin" ]; then
+    TC="/Library/Developer/CommandLineTools"
+fi
 export PATH="$TC/usr/bin:$PATH"
 
+SDKS_DIR="/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"
+[ -d "$SDKS_DIR" ] || SDKS_DIR="$(xcode-select -p 2>/dev/null)/Platforms/MacOSX.platform/Developer/SDKs"
+[ -d "$SDKS_DIR" ] || SDKS_DIR="/Library/Developer/CommandLineTools/SDKs"
+SDKROOT="$(ls -d "$SDKS_DIR"/MacOSX*.sdk 2>/dev/null | sort -V | tail -1)"
+if [ -z "${SDKROOT:-}" ]; then
+    echo "找不到 macOS SDK（$SDKS_DIR）" >&2
+    exit 1
+fi
+echo "==> 工具链: $TC"
+echo "==> SDK: $SDKROOT"
+
 echo "==> 渲染主图..."
-swiftc -sdk "$SDKROOT" make_icon.swift -o make_icon -framework CoreGraphics 2>/dev/null
+swiftc -sdk "$SDKROOT" make_icon.swift -o make_icon -framework AppKit -framework CoreGraphics
 ./make_icon icon_1024.png
 
 echo "==> 生成 iconset..."

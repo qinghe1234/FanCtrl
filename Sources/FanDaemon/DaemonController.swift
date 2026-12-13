@@ -3,7 +3,7 @@ import Darwin
 import SMCCore
 import FanProtocol
 
-public let kFanCtrlVersion = "0.2.0"
+public let kFanCtrlVersion = "0.8.3"
 
 /// daemon 控制器：1s 控制循环 + 热护栏 + SMC 写入 + socket 服务 + 配置持久化。
 public final class DaemonController {
@@ -18,6 +18,7 @@ public final class DaemonController {
     private let queue = DispatchQueue(label: "fanctrl.daemon", qos: .utility)
     private var smc: SMCConnection?
     private var reader: SensorReader?
+    private var powerReader: PowerReader?
     private var socketServer: SocketServer?
     private var timer: DispatchSourceTimer?
     private var signalSources: [DispatchSourceSignal] = []
@@ -54,6 +55,8 @@ public final class DaemonController {
             try r.discover()
             smc = c
             reader = r
+            powerReader = PowerReader(smc: c)
+            powerReader?.discover()
             lastError = "发现 \(r.tempKeys.count) 个温度传感器、\(r.fanCount) 个风扇"
         } catch {
             lastError = "SMC 初始化失败：\(error)"
@@ -112,6 +115,7 @@ public final class DaemonController {
 
         let temps = reader.readTemps()
         let fans = reader.readFans()
+        let power = powerReader?.read()
         let hottest = temps.values.max()
 
         // ---- 热护栏：超温强制交还系统控制，直到冷却到 ceiling - coolDelta ----
@@ -154,7 +158,12 @@ public final class DaemonController {
             temps: allTemps,
             policy: snapshotPolicy(),
             lastError: lastError,
-            daemonUptime: Date().timeIntervalSince(startedAt)
+            daemonUptime: Date().timeIntervalSince(startedAt),
+            systemWatts: power?.totalWatts,
+            chargingWatts: power?.chargeWatts,
+            adapterWatts: power?.adapterWatts,
+            batteryWatts: power?.batteryWatts,
+            isCharging: power?.isCharging
         )
     }
 
@@ -260,6 +269,29 @@ public final class DaemonController {
                 return
             }
             applyNewPolicySync(newPolicy)
+        case .installUpdate:
+            // App 把新二进制放进 staging 后发这条命令；真正的替换交给 root 的
+            // 一次性 launchd 作业去做（bootout 主 daemon 会杀掉同一作业的进程树）。
+            if let err = UpdateInstaller.prepareUpdaterJob() {
+                reply(error: err)
+                return
+            }
+            // 先把回复送出去，再触发更新作业——作业一起来就会把我们杀掉。
+            reply(event: .pong)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {
+                UpdateInstaller.triggerUpdater()
+            }
+        case .uninstall:
+            // 与自更新同一套机制：要删的都是 root 的系统级文件，交给一次性作业。
+            if let err = Uninstaller.prepareJob() {
+                reply(error: err)
+                return
+            }
+            // 先回复，App 收到后会自己退出；作业等 1.5 秒再删 App 本体。
+            reply(event: .pong)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                Uninstaller.triggerJob()
+            }
         }
     }
 

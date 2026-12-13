@@ -1,9 +1,15 @@
-// FanCtrl App 图标生成器：1024x1024 主图 → PNG
-// 用法: swiftc make_icon.swift -o make_icon -framework CoreGraphics && ./make_icon
+// FanCtrl App 图标生成器：把菜单栏同一个图标（SF Symbol「fan.fill」）做成 App 图标
+// 用法: swiftc -sdk "$SDKROOT" make_icon.swift -o make_icon -framework AppKit -framework CoreGraphics
+//       ./make_icon [输出路径，默认 icon_1024.png]
 import Foundation
+import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+
+// 与菜单栏保持一致的符号名（FanCtrlApp.swift 里 connected 状态用的就是 fan.fill）
+let symbolName = "fan.fill"
+let outPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "icon_1024.png"
 
 let size: CGFloat = 1024
 let center = CGPoint(x: size / 2, y: size / 2)
@@ -19,7 +25,7 @@ func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColo
     CGColor(srgbRed: r, green: g, blue: b, alpha: a)
 }
 
-// ---------- 背景：圆角矩形 + 蓝色渐变 ----------
+// ---------- 背景：圆角矩形（squircle 近似）+ 蓝色渐变 ----------
 let corner: CGFloat = 232
 let bgPath = CGPath(roundedRect: CGRect(x: 0, y: 0, width: size, height: size),
                     cornerWidth: corner, cornerHeight: corner, transform: nil)
@@ -43,64 +49,64 @@ ctx.setFillColor(color(1, 1, 1, 0.10))
 ctx.fillEllipse(in: CGRect(x: -220, y: 560, width: 1500, height: 780))
 ctx.restoreGState()
 
-// ---------- 风扇叶片 ----------
-let r0: CGFloat = 132   // 轮毂半径
-let r1: CGFloat = 415   // 叶尖半径
-let w0: CGFloat = 0.19  // 叶根半角
-let w1: CGFloat = 0.36  // 叶尖半角（叶片间留出空隙）
+// 背景外沿描一圈更亮的边，让圆角在浅色 Dock/桌面背景下更清楚
+ctx.setStrokeColor(color(1, 1, 1, 0.16))
+ctx.setLineWidth(6)
+ctx.addPath(CGPath(roundedRect: CGRect(x: 3, y: 3, width: size - 6, height: size - 6),
+                   cornerWidth: corner - 3, cornerHeight: corner - 3, transform: nil))
+ctx.strokePath()
 
-func addBlade(angle: CGFloat) {
-    ctx.saveGState()
-    ctx.translateBy(x: center.x, y: center.y)
-    ctx.rotate(by: angle)
-
-    let pInL  = CGPoint(x: -r0 * sin(w0), y:  r0 * cos(w0))
-    let pInR  = CGPoint(x:  r0 * sin(w0), y:  r0 * cos(w0))
-    let pTipL = CGPoint(x: -r1 * sin(w1), y:  r1 * cos(w1))
-    let pTipR = CGPoint(x:  r1 * sin(w1), y:  r1 * cos(w1))
-
-    let path = CGMutablePath()
-    path.move(to: pInL)
-    // 前缘（左侧，外凸）
-    path.addQuadCurve(to: pTipL,
-                      control: CGPoint(x: (pInL.x + pTipL.x) / 2 - 78, y: (pInL.y + pTipL.y) / 2 + 30))
-    // 叶尖（圆润外鼓）
-    path.addQuadCurve(to: pTipR,
-                      control: CGPoint(x: 0, y: r1 * cos(w1) - 26))
-    // 后缘（右侧，内凹）
-    path.addQuadCurve(to: pInR,
-                      control: CGPoint(x: (pInR.x + pTipR.x) / 2 + 46, y: (pInR.y + pTipR.y) / 2 + 12))
-    // 叶根（沿轮毂圆弧，逆时针回起点）
-    path.addArc(center: .zero, radius: r0, startAngle: w0, endAngle: CGFloat.pi - w0, clockwise: false)
-    path.closeSubpath()
-
-    ctx.setFillColor(color(1, 1, 1, 0.97))
-    ctx.addPath(path)
-    ctx.fillPath()
-    ctx.restoreGState()
+// ---------- 前景：SF Symbol 字形（白色） ----------
+// 大字号拿到矢量解析度，再按 targetBox 缩放绘制
+let config = NSImage.SymbolConfiguration(pointSize: 720, weight: .regular, scale: .large)
+guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+    .withSymbolConfiguration(config) else {
+    FileHandle.standardError.write("找不到 SF Symbol \(symbolName)\n".data(using: .utf8)!)
+    exit(1)
+}
+var proposed = CGRect(origin: .zero, size: symbol.size)
+guard let glyph = symbol.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
+    FileHandle.standardError.write("无法把 SF Symbol \(symbolName) 转成 CGImage\n".data(using: .utf8)!)
+    exit(1)
 }
 
-for i in 0..<6 {
-    addBlade(angle: CGFloat(i) * .pi / 3)
+// 字形占画布的比例：留足边距，视觉上接近系统 App 图标
+let glyphSide = size * 0.62
+let box = CGRect(x: (size - glyphSide) / 2, y: (size - glyphSide) / 2,
+                 width: glyphSide, height: glyphSide)
+
+// 先把字形染成纯白（离屏 context：铺白底 + 用字形 alpha 取交集），
+// 得到一张"白色字形 + 透明背景"的图，后续画阴影时阴影只会跟着字形走。
+func tintWhite(_ glyph: CGImage, side: CGFloat) -> CGImage {
+    let n = Int(side)
+    let off = CGContext(data: nil, width: n, height: n,
+                        bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    off.setFillColor(color(1, 1, 1, 1))
+    off.fill(CGRect(x: 0, y: 0, width: side, height: side))
+    off.setBlendMode(.destinationIn)
+    off.draw(glyph, in: CGRect(x: 0, y: 0, width: side, height: side))
+    return off.makeImage()!
 }
 
-// ---------- 轮毂 ----------
-ctx.setFillColor(color(1, 1, 1, 1))
-ctx.fillEllipse(in: CGRect(x: center.x - 128, y: center.y - 128, width: 256, height: 256))
-// 轮毂内圈装饰环
-ctx.setStrokeColor(color(0.13, 0.31, 0.78, 0.35))
-ctx.setLineWidth(10)
-ctx.strokeEllipse(in: CGRect(x: center.x - 104, y: center.y - 104, width: 208, height: 208))
-// 中心点
-ctx.setFillColor(color(0.10, 0.24, 0.62, 1))
-ctx.fillEllipse(in: CGRect(x: center.x - 44, y: center.y - 44, width: 88, height: 88))
-ctx.setFillColor(color(1, 1, 1, 0.9))
-ctx.fillEllipse(in: CGRect(x: center.x - 18, y: center.y - 18, width: 36, height: 36))
+let whiteGlyph = tintWhite(glyph, side: glyphSide)
+
+// 1) 轻微投影（让纯白字形在浅蓝上也有层次）
+ctx.saveGState()
+ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 30, color: color(0, 0.05, 0.25, 0.38))
+ctx.draw(whiteGlyph, in: box)
+ctx.restoreGState()
+
+// 2) 白色字形本体
+ctx.draw(whiteGlyph, in: box)
 
 // ---------- 保存 PNG ----------
 let image = ctx.makeImage()!
-let url = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "icon_1024.png")
+let url = URL(fileURLWithPath: outPath)
 let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
 CGImageDestinationAddImage(dest, image, nil)
-CGImageDestinationFinalize(dest)
-print("已生成 \(url.path)")
+guard CGImageDestinationFinalize(dest) else {
+    FileHandle.standardError.write("写入失败: \(url.path)\n".data(using: .utf8)!)
+    exit(1)
+}
+print("已生成 \(url.path)（字形: \(symbolName)，\(Int(image.width))x\(Int(image.height))）")

@@ -53,7 +53,15 @@ enum DaemonClient {
         return rc == 0
     }
 
-    static func request(_ msg: ClientMessage, socketPath: String, timeout: TimeInterval = 2.0) throws -> ServerMessage {
+    /// 发一条请求并读回回复。
+    ///
+    /// daemon 会在状态变化时向所有连接广播 `{"event":"status"}`，所以单读一行
+    /// 有可能拿到的是别人的广播而不是本次请求的答复。`accept` 用来跳过不关心的
+    /// 消息（例如等 pong 时忽略 status），直到超时。
+    static func request(_ msg: ClientMessage,
+                        socketPath: String,
+                        timeout: TimeInterval = 2.0,
+                        accept: ((ServerMessage) -> Bool)? = nil) throws -> ServerMessage {
         let fd = try connect(path: socketPath)
         defer { close(fd) }
 
@@ -73,7 +81,10 @@ enum DaemonClient {
                 buf.append(contentsOf: chunk.prefix(n))
                 if let nl = buf.firstIndex(of: 0x0A) {
                     let line = buf.prefix(upTo: nl)
-                    return try ProtoCodec.decodeLine(ServerMessage.self, from: Data(line))
+                    let decoded = try ProtoCodec.decodeLine(ServerMessage.self, from: Data(line))
+                    buf.removeSubrange(buf.startIndex...nl)
+                    if let accept, !accept(decoded) { continue }
+                    return decoded
                 }
             } else if prc < 0 {
                 throw DaemonClientError.readFailed(errno)

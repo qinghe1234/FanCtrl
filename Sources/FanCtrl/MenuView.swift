@@ -8,23 +8,45 @@ struct MenuView: View {
     @State private var showSettings = false
     /// 分类概览统计方式（持久化）
     @AppStorage("sensorSummaryStat") private var summaryStat: SummaryStat = .max
+    /// 菜单栏图标旁显示什么（图标 / 风扇转速 / 整机功耗）
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        if showSettings {
+            SettingsView(model: model, onClose: { showSettings = false })
+                .padding(12)
+                .frame(width: 340)
+        } else {
+            mainPanel
+        }
+    }
+
+    private var mainPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
             header
-            Divider()
-            statusSection
-            Divider()
-            sensorsSection
-            modeSection
-            if model.status?.policy.mode == .manual {
-                manualSlider
+            if let s = model.status {
+                Divider()
+                metricsRow(s)
+                powerSection(s)
+                Divider()
+                fansSection(s)
+                Divider()
+                sensorsSection
+                modeSection
+                if s.policy.mode == .manual {
+                    manualSlider
+                }
+                noticesSection(s)
+                Divider()
+                footer
+            } else {
+                Divider()
+                offlineSection
+                Divider()
+                footer
             }
-            Divider()
-            footer
         }
         .padding(12)
-        .frame(width: 330)
+        .frame(width: 340)
     }
 
     // MARK: - 头部
@@ -61,70 +83,185 @@ struct MenuView: View {
         }
     }
 
-    // MARK: - 状态区
+    // MARK: - 三个大数字
+
+    /// 一行三列：温度 / 转速 / 功率。扫一眼就够，不用逐行读。
+    private func metricsRow(_ s: DaemonStatus) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            MetricTile(
+                title: "最高温度",
+                value: s.hottest.map { String(format: "%.1f", $0) } ?? "--",
+                unit: "°C",
+                color: hottestColor(s)
+            )
+            Divider().frame(height: 34)
+            MetricTile(
+                title: "最高转速",
+                value: s.fans.isEmpty ? "--" : String(format: "%.0f", s.fans.map(\.actual).max() ?? 0),
+                unit: "RPM",
+                color: .primary
+            )
+            Divider().frame(height: 34)
+            MetricTile(
+                title: "整机功率",
+                value: s.systemWatts.map { String(format: "%.1f", $0) } ?? "--",
+                unit: "W",
+                color: s.systemWatts.map(powerColor) ?? .secondary
+            )
+        }
+    }
+
+    private struct MetricTile: View {
+        let title: String
+        let value: String
+        let unit: String
+        let color: Color
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(value)
+                        .font(.system(size: 21, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(color)
+                    Text(unit)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: - 功耗曲线 + 充电
 
     @ViewBuilder
-    private var statusSection: some View {
-        if let s = model.status {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("最高温度")
-                    Spacer()
-                    Text(hottestText(s))
-                        .font(.title3.monospacedDigit())
-                        .foregroundStyle(hottestColor(s))
+    private func powerSection(_ s: DaemonStatus) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if s.systemWatts != nil {
+                Sparkline(values: model.powerHistory)
+                    .frame(height: 26)
+                HStack(spacing: 6) {
+                    if model.powerHistory.count >= 3 {
+                        Text(String(format: "%.1f / %.1f W",
+                                    model.powerHistory.max() ?? 0,
+                                    model.powerHistory.reduce(0, +) / Double(model.powerHistory.count)))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .help("近 \(model.powerHistory.count * 2) 秒的峰值 / 均值")
+                    }
+                    Spacer(minLength: 0)
+                    if let charging = FanCtrlApp.chargingWatts(s) {
+                        Label(String(format: "%.1f W", charging), systemImage: "battery.100.bolt")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                    if let adapter = s.adapterWatts, adapter > 0.1 {
+                        Label(String(format: "%.1f W", adapter), systemImage: "powerplug.fill")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                ForEach(s.fans, id: \.index) { fan in
-                    HStack {
+            }
+        }
+    }
+
+    // MARK: - 风扇
+
+    private func fansSection(_ s: DaemonStatus) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(s.fans, id: \.index) { fan in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
                         Text("风扇 \(fan.index + 1)")
+                            .font(.callout)
                         Spacer()
                         Text("\(Int(fan.actual)) RPM")
-                            .font(.body.monospacedDigit())
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(fanColor(fan))
                         Text("目标 \(Int(fan.target))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
                     }
-                }
-                if s.guardTripped {
-                    Label("热护栏触发：已强制系统自动", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-                if s.readOnly {
-                    Label("只读调试模式：不会真正调速", systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    ProgressView(value: Double(fan.actual), total: max(Double(fan.max), 1))
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+                        .tint(fanColor(fan))
                 }
             }
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("无法获取状态").font(.body)
-                if case .offline = model.connState {
-                    if let msg = model.installMessage {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("守护进程未运行，点击下方按钮一键安装并启动（需要管理员密码）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button {
-                        model.installDaemon()
-                    } label: {
-                        Label(model.isInstalling ? "正在安装…" : "安装并启动守护进程",
-                              systemImage: "bolt.shield")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.isInstalling || model.status != nil)
-                }
+            if s.fans.isEmpty {
+                Text("未检测到风扇")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// 转速配色：按相对最大值的位置给个进度感（满速偏红）。
+    private func fanColor(_ fan: FanSnapshot) -> Color {
+        let span = max(fan.max - fan.min, 1)
+        let ratio = (fan.actual - fan.min) / span
+        if ratio >= 0.85 { return .red }
+        if ratio >= 0.6 { return .orange }
+        return .primary
+    }
+
+    // MARK: - 提示（护栏 / 只读）
+
+    @ViewBuilder
+    private func noticesSection(_ s: DaemonStatus) -> some View {
+        if s.guardTripped {
+            Label("热护栏触发：已强制系统自动", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+        if s.readOnly {
+            Label("只读调试模式：不会真正调速", systemImage: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+    }
+
+    // MARK: - daemon 未运行
+
+    @ViewBuilder
+    private var offlineSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("无法获取状态").font(.body)
+            if let message = model.installMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("后台服务未运行。运行安装包（.pkg）装一次即可，之后不用再授权。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                model.installDaemon()
+            } label: {
+                Label(model.isInstalling ? "正在请求…" : "尝试启动后台服务",
+                      systemImage: "bolt.shield")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.isInstalling || model.status != nil)
         }
     }
 
     private func hottestText(_ s: DaemonStatus) -> String {
         guard let h = s.hottest else { return "--" }
         return String(format: "%.1f°C", h)
+    }
+
+    /// 功耗配色：按绝对瓦数给一个温和的提示（不同机型差异大，仅作视觉参考）。
+    private func powerColor(_ watts: Double) -> Color {
+        if watts >= 90 { return .red }
+        if watts >= 60 { return .orange }
+        return .primary
     }
 
     private func hottestColor(_ s: DaemonStatus) -> Color {
@@ -196,82 +333,107 @@ struct MenuView: View {
     @ViewBuilder
     private var sensorsSection: some View {
         if let s = model.status {
-            DisclosureGroup(isExpanded: $showAllSensors) {
-                if let temps = s.temps {
-                    VStack(spacing: 4) {
-                        // 概览统计方式：最高 / 平均 / 最低（持久化）
-                        HStack {
-                            Text("分类概览").font(.caption2).foregroundStyle(.secondary)
-                            Spacer()
-                            Picker("统计方式", selection: $summaryStat) {
-                                ForEach(SummaryStat.allCases, id: \.self) { stat in
-                                    Text(stat.rawValue).tag(stat)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .controlSize(.mini)
+            VStack(alignment: .leading, spacing: 6) {
+                // 整行可点：文字、数字、箭头都算命中区（DisclosureGroup 只有箭头能点）
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { showAllSensors.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(showAllSensors ? 90 : 0))
+                        Text("全部温度传感器")
+                        Spacer()
+                        Text("\(s.temps?.count ?? 0) 个")
                             .font(.caption2)
-                            .frame(width: 110)
-                        }
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 2) {
-                                // 每个分类一个可折叠组，默认收起，只显示概览（统计温度 + 数量）
-                                ForEach(Self.sensorGroups(temps)) { group in
-                                    DisclosureGroup(isExpanded: Binding(
-                                        get: { expandedCategories.contains(group.title) },
-                                        set: { expanded in
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if showAllSensors {
+                    if let temps = s.temps {
+                        VStack(spacing: 4) {
+                            HStack {
+                                Text("分类概览").font(.caption2).foregroundStyle(.secondary)
+                                Spacer()
+                                Picker("统计方式", selection: $summaryStat) {
+                                    ForEach(SummaryStat.allCases, id: \.self) { stat in
+                                        Text(stat.rawValue).tag(stat)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .controlSize(.mini)
+                                .font(.caption2)
+                                .frame(width: 110)
+                            }
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(Self.sensorGroups(temps)) { group in
+                                        let expanded = expandedCategories.contains(group.title)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            // 分类头也整行可点（和上面「全部温度传感器」一致）
+                                            Button {
+                                                withAnimation(.easeInOut(duration: 0.12)) {
+                                                    if expanded {
+                                                        expandedCategories.remove(group.title)
+                                                    } else {
+                                                        expandedCategories.insert(group.title)
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    Image(systemName: "chevron.right")
+                                                        .font(.system(size: 8, weight: .semibold))
+                                                        .foregroundStyle(.secondary)
+                                                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                                                    Text(group.title)
+                                                        .font(.caption).bold()
+                                                    Spacer(minLength: 4)
+                                                    let v = statValue(group.items)
+                                                    Text("\(summaryStat.rawValue) \(String(format: "%.1f", v))°C")
+                                                        .font(.caption.monospacedDigit())
+                                                        .foregroundStyle(Self.tempColor(v))
+                                                    Text("\(group.items.count)")
+                                                        .font(.caption2.monospaced())
+                                                        .foregroundStyle(.tertiary)
+                                                }
+                                                .padding(.vertical, 2)
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+
                                             if expanded {
-                                                expandedCategories.insert(group.title)
-                                            } else {
-                                                expandedCategories.remove(group.title)
+                                                ForEach(group.items, id: \.key) { t in
+                                                    HStack {
+                                                        Text(SensorCatalog.info(for: t.key).name)
+                                                            .font(.caption)
+                                                            .lineLimit(1)
+                                                        Text(t.key)
+                                                            .font(.caption2.monospaced())
+                                                            .foregroundStyle(.tertiary)
+                                                        Spacer(minLength: 4)
+                                                        Text(String(format: "%.1f°C", t.celsius))
+                                                            .font(.caption.monospacedDigit())
+                                                            .foregroundStyle(Self.tempColor(t.celsius))
+                                                    }
+                                                    .padding(.leading, 12)
+                                                }
                                             }
-                                        }
-                                    )) {
-                                        ForEach(group.items, id: \.key) { t in
-                                            HStack {
-                                                Text(SensorCatalog.info(for: t.key).name)
-                                                    .font(.caption)
-                                                    .lineLimit(1)
-                                                Text(t.key)
-                                                    .font(.caption2.monospaced())
-                                                    .foregroundStyle(.tertiary)
-                                                Spacer(minLength: 4)
-                                                Text(String(format: "%.1f°C", t.celsius))
-                                                    .font(.caption.monospacedDigit())
-                                                    .foregroundStyle(Self.tempColor(t.celsius))
-                                            }
-                                            .padding(.leading, 4)
-                                        }
-                                    } label: {
-                                        HStack {
-                                            Text(group.title)
-                                                .font(.caption).bold()
-                                            Spacer()
-                                            let v = statValue(group.items)
-                                            Text("\(summaryStat.rawValue) \(String(format: "%.1f", v))°C")
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(Self.tempColor(v))
-                                            Text("\(group.items.count)")
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(.tertiary)
                                         }
                                     }
                                 }
+                                .padding(.vertical, 2)
                             }
-                            .padding(.vertical, 2)
+                            .frame(height: 196)
                         }
-                        .frame(height: 240)
+                    } else {
+                        Text("暂无数据（daemon 版本过旧，点设置里的「更新 daemon」）")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                } else {
-                    Text("暂无数据（daemon 版本过旧，请点下方「更新 daemon」）")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } label: {
-                HStack {
-                    Text("全部温度传感器")
-                    Spacer()
-                    Text("\(s.temps?.count ?? 0) 个")
-                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             Divider()
@@ -294,11 +456,6 @@ struct MenuView: View {
             }
             .pickerStyle(.segmented)
             .disabled(model.status == nil || model.status?.guardTripped == true)
-            if let mode = model.status?.policy.mode, mode == .max || mode == .percent60 {
-                Text("满速 = 每个风扇按其自身最大转速；60% = 各自最大转速的 60%")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -344,36 +501,35 @@ struct MenuView: View {
                     .lineLimit(3)
             }
             if let s = model.status {
-                // 运行时长一行，版本号与按钮同行
-                Text("daemon 运行 \(Int(s.daemonUptime / 60)) 分钟")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                HStack {
-                    Text("版本 v\(s.version)")
+                HStack(spacing: 6) {
+                    Text("v\(s.version) · 运行 \(Int(s.daemonUptime / 60)) 分钟")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
-                    Spacer()
+                    Spacer(minLength: 0)
                     Button("设置…") { showSettings = true }
+                        .buttonStyle(.borderless)
                         .font(.caption2)
                     Button("退出") {
                         model.stopPolling()
                         NSApplication.shared.terminate(nil)
                     }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
                 }
             } else {
                 HStack {
                     Spacer()
                     Button("设置…") { showSettings = true }
+                        .buttonStyle(.borderless)
                         .font(.caption2)
                     Button("退出") {
                         model.stopPolling()
                         NSApplication.shared.terminate(nil)
                     }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
                 }
             }
-        }
-        .sheet(isPresented: $showSettings) {
-            SettingsView(model: model)
         }
     }
 }

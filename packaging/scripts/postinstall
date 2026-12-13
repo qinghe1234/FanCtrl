@@ -1,0 +1,133 @@
+#!/bin/bash
+# FanCtrl .pkg postinstall
+#
+# 由 Installer 以 root 身份调用，因此这里的特权操作都不再需要用户输密码：
+# 安装器本身的那一次授权就是全部授权（Firefox 的做法，见 README「.pkg 安装」）。
+#
+# 设计原则（照抄 Firefox D311760 的教训）：
+#   * 恒 exit 0 —— 装不上也不要让整个安装失败；
+#   * 失败回滚已装的文件 —— 只有 helper 没有 bootstrap 起来的 daemon，
+#     会让 App 以为"已安装"从而跳过授权路径，之后每次更新都坏到重启为止。
+#   * plist 与二进制由 pkg payload 负责落地，这里只做权限、配置、注册、白名单。
+
+set -u
+
+LOG=/var/log/fanctrl-install.log
+mkdir -p /var/log 2>/dev/null || true
+# 用 tee 写日志而不是重定向，避免 Installer 的 stdout 管道被关闭后写失败
+exec > >(tee -a "$LOG") 2>&1
+echo ""
+echo "===== $(date '+%F %T') postinstall ====="
+echo "args: $*"
+
+LABEL="com.fanctrl.daemon"
+PREFIX="/usr/local/libexec/fanctrl"
+DAEMON_BIN="$PREFIX/FanDaemon"
+PLIST="/Library/LaunchDaemons/$LABEL.plist"
+CONFIG_DIR="/etc/fanctrl"
+CONFIG_FILE="$CONFIG_DIR/config.json"
+SOCKET_DIR="/var/run/fanctrl"
+STAGING_DIR="/usr/local/var/fanctrl/staging"
+SUDOERS_FILE="/etc/sudoers.d/fanctrl"
+APP="/Applications/FanCtrl.app"
+
+fail() {
+    echo "!! $*"
+    echo "   回滚并退出 0（不让安装失败）"
+    launchctl bootout "system/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST" "$DAEMON_BIN"
+    exit 0
+}
+
+# ---------- 1. 目录 ----------
+install -d -m 755 -o root -g wheel "$PREFIX" "$CONFIG_DIR" "$SOCKET_DIR" || fail "创建目录失败"
+install -d -m 775 -o root -g admin "$STAGING_DIR" || fail "创建 staging 目录失败"
+
+# ---------- 2. 二进制权限与 ad-hoc 重签 ----------
+# 系统级 LaunchDaemon 强制校验签名；pkg 拷贝后重签一次，保证 cdhash 与 launchd 注册时一致。
+[ -f "$DAEMON_BIN" ] || fail "payload 里没有 $DAEMON_BIN"
+chown root:wheel "$DAEMON_BIN"
+chmod 755 "$DAEMON_BIN"
+codesign --force --sign - "$DAEMON_BIN" >/dev/null 2>&1 || echo "   (codesign 警告，继续)"
+codesign --verify --strict "$DAEMON_BIN" >/dev/null 2>&1 || echo "   (签名校验未通过，继续，launchd 可能拒绝启动)"
+
+# ---------- 3. 配置（只在缺失/无效时写，升级不覆盖用户设置） ----------
+console_uid() {
+    local uid
+    uid="$(stat -f %u /dev/console 2>/dev/null || echo 0)"
+    if [ "$uid" = "0" ] || [ -z "$uid" ]; then
+        uid="$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501 && $2<600 {print $2; exit}')"
+    fi
+    echo "${uid:-501}"
+}
+
+CONFIG_OK="false"
+# 不用 python3 校验：系统的 /usr/bin/python3 是 xcode-select 的壳，在
+# Installer 的非交互环境里可能直接失败（还会弹"需要命令行开发者工具"）。
+config_looks_valid() {
+    [ -f "$CONFIG_FILE" ] || return 1
+    grep -q '"allowedUIDs"' "$CONFIG_FILE" || return 1
+    grep -qE '"mode"[[:space:]]*:[[:space:]]*"(auto|manual|max|percent60)"' "$CONFIG_FILE" || return 1
+    grep -q '"tempCeiling"' "$CONFIG_FILE" || return 1
+    return 0
+}
+
+if config_looks_valid; then
+    CONFIG_OK="true"
+    echo "   保留已有配置 ${CONFIG_FILE}"
+else
+    [ -f "$CONFIG_FILE" ] && echo "   现有配置无效，重写"
+fi
+
+if [ "$CONFIG_OK" != "true" ]; then
+    UID_TARGET="$(console_uid)"
+    cat > "$CONFIG_FILE" <<JSON
+{
+  "allowedUIDs": [$UID_TARGET],
+  "policy": {
+    "mode": "auto",
+    "manualTarget": 2500,
+    "tempCeiling": 100,
+    "guardCoolDelta": 5
+  }
+}
+JSON
+    chown root:wheel "$CONFIG_FILE"
+    chmod 644 "$CONFIG_FILE"
+    echo "   已写入 ${CONFIG_FILE}（允许 UID ${UID_TARGET}）"
+fi
+
+# ---------- 4. 注册并启动 ----------
+# 重装/升级必须 bootout + bootstrap：替换二进制会改变 cdhash，
+# launchd 会按上次注册的启动约束把新进程以
+# "SIGKILL (Code Signature Invalid) / Launch Constraint Violation" 杀掉。
+launchctl bootout "system/$LABEL" 2>/dev/null || true
+sleep 1
+launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || fail "bootstrap 失败"
+launchctl kickstart -k "system/$LABEL" 2>/dev/null || true
+
+for _ in 1 2 3 4 5; do
+    sleep 1
+    if launchctl print "system/$LABEL" 2>/dev/null | grep -q 'state = running'; then
+        echo "   daemon 已运行"
+        break
+    fi
+done
+
+# ---------- 5. 更新 staging + 清理旧白名单 ----------
+# App 把新二进制写进 staging，再由 root 的 daemon 自己替换：
+# 全程只有一条 socket 命令，不需要 sudoers，也不需要 App 侧提权。
+install -d -m 775 -o root -g admin "$STAGING_DIR" || fail "创建 staging 失败"
+if [ -f "$SUDOERS_FILE" ]; then
+    rm -f "$SUDOERS_FILE"
+    echo "   已移除旧的 ${SUDOERS_FILE}（改用 daemon 自更新）"
+fi
+
+# ---------- 6. App 注册 ----------
+if [ -d "$APP" ]; then
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
+    echo "   已注册 $APP"
+fi
+
+echo "===== postinstall 完成 ====="
+exit 0

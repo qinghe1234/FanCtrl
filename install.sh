@@ -3,7 +3,7 @@
 # 用法:
 #   ./install.sh          # 编译并安装 daemon + 菜单栏 App（需要 sudo，会提示密码）
 #   ./install.sh --app    # 只打包菜单栏 App 到 build/（不需要 sudo）
-#   ./install.sh uninstall
+#   ./install.sh uninstall # 卸载 daemon、配置、socket 与 App（需要 sudo）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -27,11 +27,22 @@ swift build -c release
 
 if [ "${1:-}" = "uninstall" ]; then
     echo "==> 卸载..."
-    sudo launchctl bootout system "$LAUNCHD_LABEL" 2>/dev/null || sudo launchctl unload "$PLIST" 2>/dev/null || true
-    sudo rm -f "$PLIST" "$DAEMON_BIN"
-    sudo rm -rf "$CONFIG_DIR" "$SOCKET_DIR"
+    # 三个作业都要停：主 daemon、自更新作业、卸载作业（后两个可能残留）
+    for label in com.fanctrl.daemon com.fanctrl.updater com.fanctrl.uninstaller; do
+        sudo launchctl bootout "system/$label" 2>/dev/null || true
+    done
+    sudo rm -f /Library/LaunchDaemons/com.fanctrl.daemon.plist \
+               /Library/LaunchDaemons/com.fanctrl.updater.plist \
+               /Library/LaunchDaemons/com.fanctrl.uninstaller.plist \
+               /etc/sudoers.d/fanctrl
+    sudo rm -rf /usr/local/libexec/fanctrl /usr/local/var/fanctrl \
+                "$CONFIG_DIR" "$SOCKET_DIR"
+    # App 本体：装了就去掉（存在 /Applications 里那份，以及本地产物）
+    sudo rm -rf /Applications/$APP_NAME.app
     rm -rf "$BUILD_DIR/$APP_NAME.app"
-    echo "已卸载。风扇控制已交还系统。"
+    # 用户级开机自启项
+    rm -f "$HOME/Library/LaunchAgents/com.fanctrl.app.plist"
+    echo "已卸载：后台服务、配置、开机自启项、$APP_NAME.app。风扇控制已交还系统。"
     exit 0
 fi
 
@@ -56,7 +67,7 @@ cat > "$BUILD_DIR/$APP_NAME.app/Contents/Info.plist" <<PLIST_EOF
     <key>CFBundleName</key><string>FanCtrl</string>
     <key>CFBundleDisplayName</key><string>风扇控制器</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleShortVersionString</key><string>0.8.3</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIconName</key><string>AppIcon</string>
@@ -152,9 +163,29 @@ rm -f /tmp/com.fanctrl.daemon.plist
 echo "==> 启动 daemon ..."
 # 先显式交还风扇控制，避免安装前遗留的手动满速状态
 sudo "$BUILD_DIR/../.build/release/SmcProbe" --reset-fans >/dev/null 2>&1 || true
-sudo launchctl bootstrap system "$PLIST" 2>/dev/null || sudo launchctl load "$PLIST" 2>/dev/null || true
-# 若 daemon 已在运行（重装场景），kickstart 使其加载新二进制
+# 重装/升级时必须 bootout + bootstrap，而不是直接 kickstart：
+# 替换二进制会改变它的 cdhash，launchd 依据上次注册记下的启动约束（Launch Constraint）
+# 会把新进程以 "SIGKILL (Code Signature Invalid) / Launch Constraint Violation" 杀掉，
+# 表现为 daemon 一直 "spawn scheduled" 但起不来。
+if sudo launchctl print "system/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+    sudo launchctl bootout "system/$LAUNCHD_LABEL" 2>/dev/null || true
+    sleep 1
+fi
+sudo launchctl bootstrap system "$PLIST" 2>/dev/null || sudo launchctl load -w "$PLIST" 2>/dev/null || true
 sudo launchctl kickstart -k "system/$LAUNCHD_LABEL" 2>/dev/null || true
+
+# ---------- 更新 staging 目录 ----------
+# App 把新二进制写进这里，再由 root 的 daemon 自己替换 —— 不需要 sudoers，
+# 也不需要 App 侧任何提权（整个更新链路只经过一条 unix socket 命令）。
+STAGING_DIR="/usr/local/var/fanctrl/staging"
+sudo mkdir -p "$STAGING_DIR"
+sudo chown root:admin "$STAGING_DIR"
+sudo chmod 775 "$STAGING_DIR"
+# 旧版本用 sudoers 白名单实现免密更新，这里顺手清掉
+if sudo test -f /etc/sudoers.d/fanctrl; then
+    sudo rm -f /etc/sudoers.d/fanctrl
+    echo "   已移除旧的 /etc/sudoers.d/fanctrl 白名单"
+fi
 sleep 1
 
 echo ""
